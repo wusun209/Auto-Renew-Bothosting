@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-import os, re, sys, time, random, shutil, requests, subprocess,ctypes
+import os, re, sys, time, random, shutil, requests, subprocess, ctypes
 from seleniumbase import SB
 
 # Windows 控制台默认 cp1252/GBK, 输出中文/emoji 会 UnicodeEncodeError; 强制 UTF-8
@@ -11,11 +11,11 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-# 环境变量配置(可以直接私库在双引号里填写)
-EMAIL         = os.environ.get("EMAIL") or "wxxuux@gmail.com"           # 邮箱必填，登录和通知使用
-PASSWORD      = os.environ.get("PASSWORD") or "Lkwn36257@"        # 主用密码登录方式, 失败时才使用,必须填写
-TG_CHAT_ID    = os.environ.get("TG_CHAT_ID") or "6018078561"      # TG chat id,不填写不通知，需和bot token一起填写生效
-TG_BOT_TOKEN  = os.environ.get("TG_BOT_TOKEN") or "7535846002:AAF-b51hzSRufs1UGt6o-9hZEvVB5wwMJOM"    # TG bot token 
+# 环境变量配置（统一从 GitHub Secrets / 环境变量读取）
+EMAIL        = os.environ.get("EMAIL") or ""
+PASSWORD     = os.environ.get("PASSWORD") or ""
+TG_CHAT_ID   = os.environ.get("TG_CHAT_ID") or ""
+TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN") or ""
 
 BASE_URL = "https://bot-hosting.net"
 
@@ -46,8 +46,8 @@ def format_notification(status: str, extra: str = "", error: str = "", expiry_da
         else:
             masked_email = f"{name}@{domain}"
     else:
-        masked_email = EMAIL[:2] + '****' 
-    
+        masked_email = EMAIL[:2] + '****'
+
     lines = [
         "🇫🇮 Bot-hosting 续期通知",
         "",
@@ -265,7 +265,7 @@ XPAD = 30               # 组件左缘到复选框中心的像素偏移
 
 
 def apply_timezone(sb, tz="Asia/Tokyo") -> None:
-    """把浏览器时区对齐出口 IP (Tokyo), 避免 Turnstile 时区不一致判定。"""
+    """把浏览器时区对齐出口 IP, 避免 Turnstile 时区不一致判定。"""
     try:
         sb.driver.execute_cdp_cmd("Emulation.setTimezoneOverride", {"timezoneId": tz})
     except Exception:
@@ -385,6 +385,124 @@ def close_ad_vignette(sb) -> bool:
     except Exception:
         pass
     return _close_ad_in_iframes(sb)
+
+
+CLEAR_OVERLAYS_JS = """
+var removed = 0;
+function isProtected(el) {
+    if (!el || el === document.body || el === document.documentElement) return true;
+    return !!el.querySelector('input[name="cf-turnstile-response"], input[type="email"]');
+}
+function hideEl(el) {
+    if (isProtected(el)) return;
+    if (el.style.display === 'none') return;
+    el.style.setProperty('display', 'none', 'important');
+    el.style.setProperty('visibility', 'hidden', 'important');
+    el.style.setProperty('pointer-events', 'none', 'important');
+    removed++;
+}
+
+// 1. 关闭/隐藏欧盟 GDPR 隐私浮窗 ("How your data is used")
+function cleanPrivacy(root) {
+    var nodes = root.querySelectorAll('div, section, aside, dialog');
+    for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (isProtected(el)) continue;
+        var txt = (el.innerText || '');
+        if (txt.indexOf('How your data is used') >= 0 && txt.length < 1500) {
+            var btns = el.querySelectorAll('button, [role="button"], [aria-label*="Close"], [aria-label*="close"]');
+            for (var b = 0; b < btns.length; b++) {
+                try { btns[b].click(); } catch (e) {}
+            }
+            var cur = el;
+            while (cur && !isProtected(cur)) {
+                var st = window.getComputedStyle(cur);
+                if (st.position === 'fixed' || st.position === 'absolute') {
+                    hideEl(cur);
+                    break;
+                }
+                cur = cur.parentElement;
+            }
+            if (!cur || isProtected(cur)) hideEl(el);
+        }
+        if (el.shadowRoot) cleanPrivacy(el.shadowRoot);
+    }
+}
+cleanPrivacy(document);
+
+// 2. 隐藏底部 Google 锚定悬浮广告及其折叠箭头
+var ads = document.querySelectorAll(
+    'ins.adsbygoogle[data-anchor-status], .adsbygoogle-noablate, .grippy-host, [class*="fc-consent"], [class*="fc-dialog"]'
+);
+for (var a = 0; a < ads.length; a++) {
+    hideEl(ads[a]);
+}
+var adIframes = document.querySelectorAll('iframe[src*="googlesyndication"], iframe[id^="aswift_"], iframe[src*="googleads"]');
+for (var f = 0; f < adIframes.length; f++) {
+    var p = adIframes[f];
+    while (p && !isProtected(p)) {
+        var pst = window.getComputedStyle(p);
+        var pr = p.getBoundingClientRect();
+        if (pst.position === 'fixed' && (pr.bottom >= window.innerHeight - 10 || pr.top > window.innerHeight * 0.45)) {
+            hideEl(p);
+            break;
+        }
+        p = p.parentElement;
+    }
+}
+
+// 3. 兜底精准清障: 检查 Turnstile 复选框和弹窗续期按钮坐标上是否还有外来遮挡层
+var inp = document.querySelector('input[name="cf-turnstile-response"]');
+var modal = inp ? (inp.closest('[role="dialog"]') || inp.closest('.modal')) : null;
+var guard = modal || (inp ? (inp.closest('form') || inp.parentElement) : null);
+var points = [];
+if (inp && inp.parentElement) {
+    var wr = inp.parentElement.getBoundingClientRect();
+    if (wr.width > 50 && wr.height > 20) {
+        points.push([wr.x + 30, wr.y + wr.height / 2]);
+        points.push([wr.x + wr.width / 2, wr.y + wr.height / 2]);
+    }
+}
+if (modal) {
+    var rbtn = modal.querySelector('button.btn-primary, button[type="submit"]');
+    if (rbtn) {
+        var br = rbtn.getBoundingClientRect();
+        if (br.width > 20 && br.height > 10) {
+            points.push([br.x + br.width / 2, br.y + br.height / 2]);
+        }
+    }
+}
+for (var k = 0; k < points.length; k++) {
+    var stack = document.elementsFromPoint(points[k][0], points[k][1]) || [];
+    for (var s = 0; s < stack.length; s++) {
+        var hit = stack[s];
+        if (guard && (hit === guard || guard.contains(hit) || hit.contains(guard))) {
+            break;
+        }
+        var root = hit, walk = hit;
+        while (walk && !isProtected(walk)) {
+            if (guard && walk.contains(guard)) break;
+            var wst = window.getComputedStyle(walk);
+            if (wst.position === 'fixed' || wst.position === 'absolute') {
+                root = walk;
+            }
+            walk = walk.parentElement;
+        }
+        if (!guard || (!root.contains(guard) && !guard.contains(root))) {
+            hideEl(root);
+        }
+    }
+}
+return removed;
+"""
+
+
+def clear_blocking_overlays(sb) -> int:
+    """清理遮挡 Turnstile 或续期按钮的 GDPR 隐私卡片与底部悬浮广告。"""
+    n = js(sb, CLEAR_OVERLAYS_JS, 0)
+    if n:
+        print(f"🧹 已清理 {n} 个遮挡浮层/广告")
+    return n or 0
 
 
 def wait_turnstile_present(sb, timeout=12, interval=1.0) -> bool:
@@ -564,6 +682,7 @@ def solve_turnstile(sb, timeout=120, tag="Turnstile", first_wait=FIRST_WAIT,
         if time.time() >= next_click:
             clicks += 1
             apply_timezone(sb)  # 时区覆盖可能在点击/重连后丢失, 每轮重设
+            clear_blocking_overlays(sb)
             st = js(sb, TURNSTILE_STATE_JS, {}) or {}
             print(f"🔎 第 {clicks} 轮状态: present={st.get('present')} iframe={st.get('iframe')} "
                   f"wrap={st.get('wrapRect')} box={st.get('box')} token={st.get('token')} "
@@ -594,6 +713,7 @@ def solve_turnstile(sb, timeout=120, tag="Turnstile", first_wait=FIRST_WAIT,
 def handle_turnstile(sb, timeout=120, tag="Turnstile") -> bool:
     print("🛡️ 处理 Turnstile 验证...")
     return solve_turnstile(sb, timeout=timeout, tag=tag, first_wait=FIRST_WAIT)
+
 # 获取当前出口ip
 def get_current_ip(proxy_server: str = "") -> str:
     proxies = None
@@ -626,8 +746,6 @@ def normalize_date(date_str: str) -> str:
             return f"{parts[0]}/{int(parts[1]):02d}/{int(parts[2]):02d}"
     return date_str
 
-DATE_RE = r"(\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{4})"
-
 # 获取过期日期
 DATE_RE = r"(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})"
 def extract_expiry_date(page_source: str) -> str:
@@ -635,13 +753,12 @@ def extract_expiry_date(page_source: str) -> str:
         r"[Ee]xpires\s*[:\-]?\s*" + DATE_RE,   # 优先匹配包含 "Expires" 的
         DATE_RE,                                # 兜底匹配
     ]
-    
+
     for pattern in patterns:
         match = re.search(pattern, page_source)
         if match:
-            # match.group(1) 现在能准确拿到完整的日期字符串
             return normalize_date(match.group(1))
-            
+
     return None
 
 # 优先从 DOM 的 st-meta 元素提取到期日期 (不依赖页面语言)
@@ -656,7 +773,7 @@ def get_expiry_from_dom(sb) -> str:
             pass
     return None
 
-SCRIPT_VERSION = "2026-12-24-swiftshader-tz-v2"
+SCRIPT_VERSION = "2026-12-25-clear-overlays-v1"
 
 
 # 主流程
@@ -668,7 +785,7 @@ def main():
 
     IS_PROXY = os.environ.get("IS_PROXY", "false").lower() == "true"
     PROXY_SERVER = os.environ.get("PROXY_SERVER", "").strip() or "http://127.0.0.1:1080"
-    HEADLESS = os.environ.get("HEADLESS", "false").lower() == "true" 
+    HEADLESS = os.environ.get("HEADLESS", "false").lower() == "true"
 
     sb_kwargs = {"uc": True, "headless": HEADLESS, "locale_code": "en-US"}
     chrome_args = []
@@ -704,11 +821,15 @@ def main():
             print("🚀 启动浏览器...")
             try:
                 print(f"🌐 访问 {BASE_URL}/login")
+                try:
+                    sb.maximize_window()
+                except Exception:
+                    pass
                 sb.open(f"{BASE_URL}/login")
                 sb.wait_for_ready_state_complete()
                 apply_timezone(sb)
                 sb.sleep(5)
-                sb.click('button[type="submit"]') # 点击 Continue with email 按钮
+                sb.click('button[type="submit"]')  # 点击 Continue with email 按钮
                 sb.sleep(15)  # 等待页面加载
                 print(f"📧 填写邮箱...")
                 sb.input('input[type="email"]', EMAIL)
@@ -732,7 +853,7 @@ def main():
                 else:
                     print("ℹ️ 未检测到 Turnstile")
                 sb.sleep(1)
-                sb.click('button[type="submit"]') # 点击登录按钮
+                sb.click('button[type="submit"]')  # 点击登录按钮
                 print("🖱️ 提交登录按钮")
                 sb.sleep(6)  # 等待页面加载
                 sb.wait_for_ready_state_complete()
@@ -750,7 +871,7 @@ def main():
                 else:
                     print(f"❌ Password 登录后仍未到达账单页，当前URL: {current_url}")
             except Exception as e:
-                    print(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
+                print(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
 
         if not login_ok:
             send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败"))
@@ -791,7 +912,7 @@ def main():
                         outer_renew_selector = selector
                         print(f"✅ 续期按钮可用: '{button_text}'")
                         break
-            except Exception as e:
+            except Exception:
                 pass
 
         # 点击外部续期按钮等待弹窗
@@ -884,18 +1005,28 @@ def main():
                 send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过"))
                 return
 
-            # 点击续期按钮
+            # 点击续期按钮前再次清理可能重新弹出的遮挡浮层
             print("⏳ 等待续期按钮可用并点击...")
-            time.sleep(5) 
+            time.sleep(5)
+            clear_blocking_overlays(sb)
+            time.sleep(1)
 
             modal_button_clicked = False
-            try:
-                selector = 'div[role="dialog"] button.btn-primary' 
-                sb.click(selector, timeout=8)
-                modal_button_clicked = True
-                print("✅ 已点击续期按钮")
-            except Exception as e:
-                print(f"续期按钮点击失败: {e}")
+            renew_btn_selectors = [
+                'div[role="dialog"] button:contains("Renew for")',
+                'div[role="dialog"] button.btn-primary',
+                'xpath://div[@role="dialog"]//button[contains(normalize-space(.), "Renew")]',
+                'button:contains("Renew for")',
+            ]
+            for sel in renew_btn_selectors:
+                try:
+                    if sb.is_element_visible(sel):
+                        sb.click(sel, timeout=8)
+                        modal_button_clicked = True
+                        print(f"✅ 已点击续期按钮 ({sel})")
+                        break
+                except Exception as e:
+                    print(f"⚠️ 尝试点击续期按钮失败 ({sel}): {e}")
 
             sb.sleep(5)
             sb.refresh()
